@@ -306,6 +306,7 @@ async function iniciarSesion(user){
   if(S.log)S.log.sort((a,b)=>(a.fecha<b.fecha?1:-1));
   const {data:cf}=await sb.from('config').select('id,data');saved.config=new Map();
   for(const r of cf||[]){const v=r.data&&('v' in r.data)?r.data.v:r.data;if(r.id==='cfg')S.cfg={...S.cfg,...v};else if(r.id==='perms'){for(const k in v)S.perms[k]=v[k]}else S[r.id]=v;saved.config.set(r.id,JSON.stringify(r.id==='cfg'?S.cfg:S[r.id]))}
+  S.provs.forEach(p=>depsDe(p).forEach(addDep));S.pedidos.forEach(p=>p.deporte&&addDep(p.deporte));
   S.session=user.id;S.tab='';S.cargando=false;render();
  }catch(e){S.cargando=false;$('#main').innerHTML=`<div class="center"><h1>No se pudieron cargar los datos</h1><p class="sub">${esc(e.message||e)}</p><button class="btn pri" data-act="recargar">Reintentar</button></div>`}
 }
