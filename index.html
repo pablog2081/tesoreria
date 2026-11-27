@@ -342,6 +342,11 @@ async function fnUsuarios(body){
  const r=await fetch(SB_URL+'/functions/v1/usuarios',{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY,Authorization:'Bearer '+(session?session.access_token:'')},body:JSON.stringify(body)});
  const j=await r.json().catch(()=>({error:'Respuesta inválida del servidor'}));if(!r.ok||j.error)throw new Error(j.error||('Error '+r.status));return j;
 }
+async function refrescar(t){const k=TABLAS[t];const rows=await leerTabla(t);S[k]=rows.map(r=>({...r.data,id:r.id}));saved[t]=new Map(rows.map(r=>[r.id,JSON.stringify({...r.data,id:r.id})]))}
+// al volver a la pestaña, traer lo nuevo (por ejemplo, facturas que subieron los profesores)
+let ultFoco=0;
+window.addEventListener('focus',()=>{if(!S.session||S.cargando||syncCorriendo||syncPend||Date.now()-ultFoco<20000||$('#modal.on'))return;ultFoco=Date.now();
+ Promise.all(['facturas','pedidos','pagos'].map(refrescar)).then(()=>{if(!route.startsWith('subir-'))render()}).catch(()=>{})});
 async function recargarPerfiles(){const {data}=await sb.from('perfiles').select('id,rol,prov_id,activo,data');if(data)S.users=data.map(r=>({...r.data,id:r.id,rol:r.rol,prov:r.prov_id||'',activo:r.activo}))}
 const rutaArchivo=(provId,facId,file)=>provId+'/'+facId+'.'+((String(file.name).match(/\.([a-z0-9]{1,5})$/i)||[,'pdf'])[1].toLowerCase());
 async function subirArchivo(path,file){const {error}=await sb.storage.from('comprobantes').upload(path,file,{upsert:true,contentType:file.type||'application/octet-stream'});if(error){toast('No se pudo subir el archivo: '+error.message);return false}return true}
@@ -403,7 +408,7 @@ function vSubir(token){
  const pr=prov(p.prov);
  if(p.estado!=='pendiente'){const f=fac(p.factura);$('#main').innerHTML=`<div class="center"><h1>${p.estado==='recibida'?'Ya recibimos este comprobante':'Este pedido fue cancelado'}</h1><p class="sub">${esc(p.concepto)} · ${esc(pr.razon)}${f?' · factura '+esc(f.numero)+' ('+esc(LBL[f.estado])+')':''}</p>${back}</div>`;return}
  $('#main').innerHTML=`<div class="center" style="max-width:520px">
- <div class="ticket" style="border-style:solid;border-color:var(--yellow);background:var(--amberbg)"><b style="font-size:18px">Tenés una factura pendiente de enviar${p.montoEst?' por '+M(p.montoEst):''}</b>${p.deporte?`<div class="sub" style="margin:2px 0 0;font-size:15px">${esc(p.deporte)}</div>`:''}</div>
+ <div class="ticket" style="border-style:solid;border-color:var(--yellow);background:var(--amberbg)"><b style="font-size:18px">Tenés una factura pendiente de enviar${p.montoEst?' por '+M(p.montoEst):''}</b>${p.deporte?`<div class="sub" style="margin:2px 0 0;font-size:15px">${esc(p.deporte)}</div>`:''}${(p.rechazos||[]).length?`<div class="neg" style="margin-top:6px;font-size:14px;font-weight:600">Tu factura anterior fue rechazada: ${esc(p.rechazos.at(-1).motivo)}</div>`:''}</div>
  <form id="subirF" class="list">
   <label>Subí el comprobante (PDF o foto)<input name="adj" id="subirAdj" type="file" accept=".pdf,image/*" required></label>
   <div id="lectura"></div>
@@ -422,8 +427,14 @@ function vSubir(token){
   const btn=$('#subirBtn');btn.disabled=true;btn.textContent='Enviando…';
   if(path&&!(await subirArchivo(path,file))){btn.disabled=false;btn.textContent='Enviar';return}
   S.facturas.push({id,archivo:path,prov:p.prov,numero:L.numero||'(a completar)',fecha:L.fecha||HOY,venc:L.venc||addD(L.fecha||HOY,S.cfg.vencDias),monto:!isNaN(L.total)&&L.total>0?L.total:(p.montoEst||0),concepto:p.concepto,deporte:p.deporte||'',estado:'revision',adjunto:file&&file.name||'',motivo:'',pedido:p.id,check:V});
-  p.estado='recibida';p.factura=id;programarSync();
-  $('#main').innerHTML=`<div class="center"><h1>¡Listo! Recibimos tu factura</h1><p class="sub">El área de Proveedores la va a revisar. Cuando esté aprobada y programada para pago, la vas a ver en "Mis facturas".</p>${back}</div>`;
+  p.estado='recibida';p.factura=id;
+  $('#main').innerHTML=`<div class="center"><h1>Revisando tu factura…</h1><p class="sub">Un momento: la estamos comparando con lo que te pedimos.</p></div>`;
+  clearTimeout(syncT);await sincronizar();await new Promise(r=>setTimeout(r,900));
+  try{await refrescar('facturas');await refrescar('pedidos')}catch(_){}
+  const f=fac(id)||{};
+  $('#main').innerHTML=f.estado==='aprobada'
+   ?`<div class="center"><h1>¡Listo! Tu factura quedó aprobada</h1><p class="sub">Pasó el control automático: coincide con lo que te pedimos. La vas a ver en "Mis facturas" hasta que se pague.</p>${back}</div>`
+   :`<div class="center"><h1>Recibimos tu factura</h1><p class="sub">El control automático encontró algo para revisar, así que la va a mirar el área de Proveedores. Si hay que corregirla, te avisamos y vas a poder subirla de nuevo desde "Mis facturas".</p>${(f.motivosAuto||[]).length?`<div class="vcheck warn" style="text-align:left"><b>Lo que encontró:</b><ul>${f.motivosAuto.map(m=>`<li>${ICO.warn} ${esc(m)}</li>`).join('')}</ul></div>`:''}${back}</div>`;
  };
 }
 
@@ -587,7 +598,7 @@ function tablaFacturas(list,modo){
    if(f.estado==='revision'&&can('facturas_aprobar'))acts+=`<button class="btn sm ok" data-act="aprobar" data-id="${f.id}">Aprobar</button> <button class="btn sm bad" data-act="rechazar" data-id="${f.id}">Rechazar</button>`;
    if(['aprobada','parcial'].includes(f.estado)&&can('pagos_registrar'))acts+=`<button class="btn sm" data-act="nuevoPago" data-id="${f.id}">Registrar pago</button>`;
   }
-  const extra=f.estado==='rechazada'&&f.motivo?`<br><small class="neg">${esc(f.motivo)}</small>`:prog?`<br><small style="color:var(--blue)">Pago programado ${fd(prog.fecha)}</small>`:'';
+  const extra=f.estado==='rechazada'&&f.motivo?`<br><small class="neg">${esc(f.motivo)}</small>`:f.aprobadaAuto&&f.estado==='aprobada'?`<br><small class="pos">Aprobada automáticamente</small>`:f.observada&&f.estado==='revision'?`<br><small style="color:var(--amber)" title="${esc((f.motivosAuto||[]).join(' · '))}">Observada por el control automático${modo==='prov'?'':': '+esc((f.motivosAuto||[]).join(' · '))}</small>`:prog?`<br><small style="color:var(--blue)">Pago programado ${fd(prog.fecha)}</small>`:'';
   return`<tr>${modo==='prov'?'':`<td><b>${esc(prov(f.prov).razon)}</b></td>`}<td style="white-space:nowrap">${esc(f.numero)}</td><td>${esc(f.concepto)}${f.pedido?' <span class="badge">pedida</span>':''}${f.deporte?` <span class="badge">${esc(f.deporte)}</span>`:''}${modo!=='prov'?checkBadge(f):''}${f.archivo?`<br><button class="btn sm" style="margin-top:4px;min-height:28px" data-act="verArchivo" data-id="${f.id}">Ver comprobante</button>`:f.adjunto?`<br><small style="color:var(--slate)">Adjunto: ${esc(f.adjunto)}</small>`:''}</td><td>${fd(f.fecha)}</td><td style="${ov?'color:var(--red);font-weight:700':''}">${fd(f.venc)}</td><td class="n">${M(f.monto)}</td><td class="n"><b>${f.estado==='rechazada'?'—':M(sal)}</b></td><td>${st(f.estado)}${extra}</td><td style="white-space:nowrap">${acts}</td></tr>`}).join('')}</tbody></table></div>`;
 }
 function vMis(){
@@ -595,14 +606,16 @@ function vMis(){
  const pend=list.filter(f=>['aprobada','parcial'].includes(f.estado)),peds=S.pedidos.filter(p=>p.prov===u.prov&&p.estado==='pendiente');
  $('#main').innerHTML=`<div class="row"><div><h1>Mis facturas</h1><p class="sub">${esc(prov(u.prov).razon)} · ${esc(prov(u.prov).docTipo||'CUIT')} ${esc(prov(u.prov).cuit)}${depsDe(prov(u.prov)).length?' · '+depsDe(prov(u.prov)).map(esc).join(', '):''}</p></div><span class="sp"></span><button class="btn pri" data-act="nuevaFactura">Cargar factura</button></div>
  ${!prov(u.prov).email?`<div class="item" style="margin-bottom:16px;background:var(--bluebg);border-color:var(--blue)"><div class="t"><b>Dejanos tu mail para avisarte cuando haya que facturar</b><small>Así no dependés de WhatsApp.</small></div><input id="miMail" type="email" placeholder="tu@mail.com" autocomplete="email" style="min-width:220px"><button class="btn sm pri" data-act="guardarMail">Guardar</button></div>`:''}
- ${peds.length?`<section style="margin-bottom:24px"><div class="list">${peds.map(p=>`<div class="item" style="background:var(--amberbg);border-color:var(--yellow)"><div class="t"><b>Tenés una factura pendiente de enviar${p.montoEst?' por '+M(p.montoEst):''}</b>${p.deporte?`<small>${esc(p.deporte)}</small>`:''}</div><a class="btn sm pri" href="#subir-${esc(p.token)}">Subir comprobante</a></div>`).join('')}</div></section>`:''}
+ ${peds.length?`<section style="margin-bottom:24px"><div class="list">${peds.map(p=>`<div class="item" style="background:var(--amberbg);border-color:var(--yellow)"><div class="t"><b>${(p.rechazos||[]).length?'Tenés que volver a enviar una factura':'Tenés una factura pendiente de enviar'}${p.montoEst?' por '+M(p.montoEst):''}</b>${p.deporte?`<small>${esc(p.deporte)}</small>`:''}${(p.rechazos||[]).length?`<small class="neg">La anterior (${esc(p.rechazos.at(-1).numero||'')}) fue rechazada: ${esc(p.rechazos.at(-1).motivo)}</small>`:''}</div><a class="btn sm pri" href="#subir-${esc(p.token)}">${(p.rechazos||[]).length?'Subir de nuevo':'Subir comprobante'}</a></div>`).join('')}</div></section>`:''}
  <div class="kpis"><div class="kpi key"><span>Pendiente de cobro</span><b>${M(pend.reduce((s,f)=>s+saldoF(f),0))}</b><span>${pend.length} facturas aprobadas</span></div><div class="kpi"><span>En revisión</span><b>${list.filter(f=>f.estado==='revision').length}</b><span>esperando aprobación</span></div><div class="kpi"><span>Cobrado</span><b>${M(list.reduce((s,f)=>s+pagado(f),0))}</b><span>total histórico</span></div></div>
  ${tablaFacturas(list,'prov')}`;
 }
 function vFacturas(){
  const q=S.fQ.toLowerCase();
- const list=S.facturas.filter(f=>(!S.fEst||f.estado===S.fEst)&&(!S.fProv||f.prov===S.fProv)&&(!q||(f.numero+' '+f.concepto+' '+prov(f.prov).razon).toLowerCase().includes(q))).sort((a,b)=>(b.estado==='revision')-(a.estado==='revision')||(a.venc<b.venc?-1:1));
- $('#main').innerHTML=`<div class="row"><div><h1>Facturas</h1><p class="sub">Las que envían los proveedores entran en revisión; al aprobarlas pasan a ser compromisos de pago.</p></div><span class="sp"></span>${impBtn('facturas')}${can('pedidos')?'<button class="btn" data-act="nuevoPedido">Pedir factura</button>':''}${can('facturas_cargar')?'<button class="btn pri" data-act="nuevaFactura">Cargar factura</button>':''}</div>
+ const list=S.facturas.filter(f=>(!S.fEst||f.estado===S.fEst)&&(!S.fProv||f.prov===S.fProv)&&(!q||(f.numero+' '+f.concepto+' '+prov(f.prov).razon).toLowerCase().includes(q))).sort((a,b)=>(b.estado==='revision')-(a.estado==='revision')||(!!b.observada)-(!!a.observada)||(a.venc<b.venc?-1:1));
+ const obs=S.facturas.filter(f=>f.estado==='revision'&&f.observada).length,autoMes=S.facturas.filter(f=>f.aprobadaAuto&&String(f.aprobadaEn||'').slice(0,7)===HOY.slice(0,7)).length,revMan=S.facturas.filter(f=>f.estado==='revision'&&!f.observada).length;
+ $('#main').innerHTML=`<div class="row"><div><h1>Facturas</h1><p class="sub">Las que suben los profesores pasan por un control automático: si coinciden con lo pedido quedan aprobadas solas; si no, quedan observadas para que el área de Proveedores las apruebe o las rechace. Al rechazar una factura pedida, el profesor puede subirla de nuevo.</p></div><span class="sp"></span>${impBtn('facturas')}${can('pedidos')?'<button class="btn" data-act="nuevoPedido">Pedir factura</button>':''}${can('facturas_cargar')?'<button class="btn pri" data-act="nuevaFactura">Cargar factura</button>':''}</div>
+ <div class="kpis"><div class="kpi${obs?' warn':''}"><span>Observadas por el control</span><b>${obs}</b><span>esperan tu decisión</span></div><div class="kpi"><span>En revisión manual</span><b>${revMan}</b><span>cargadas sin control automático</span></div><div class="kpi good"><span>Aprobadas automáticamente</span><b>${autoMes}</b><span>este mes</span></div></div>
  <div class="filters"><input id="fQ" placeholder="Buscar número, concepto o proveedor" value="${esc(S.fQ)}" style="flex:1;min-width:200px"><select id="fEst"><option value="">Todos los estados</option>${opts([['revision','En revisión'],['aprobada','Aprobada'],['parcial','Pago parcial'],['pagada','Pagada'],['rechazada','Rechazada']],S.fEst)}</select><select id="fProv"><option value="">Todos los proveedores</option>${opts(S.provs.map(p=>[p.id,p.razon]),S.fProv)}</select></div>
  ${tablaFacturas(list)}`;
 }
@@ -1104,7 +1117,7 @@ function verificar(L,provId,pedido){
  else add('ok','Importe '+M(L.total)+'.');
  if(L.cae)add(L.vtoCae&&L.fecha&&L.vtoCae<L.fecha?'warn':'ok','Factura electrónica con CAE '+L.cae+(L.vtoCae?' (vence '+fd(L.vtoCae)+')':'')+'.');else add('warn','No encontré el CAE: puede no ser una factura electrónica válida.');
  if(L.fecha&&L.fecha>HOY)add('warn','La fecha de emisión ('+fd(L.fecha)+') es futura.');
- if(L.numero&&provId&&S.facturas.some(f=>f.prov===provId&&keyNum(f.numero)===keyNum(L.numero)))add('bad','La factura '+L.numero+' ya estaba cargada.');
+ if(L.numero&&provId&&S.facturas.some(f=>f.prov===provId&&f.estado!=='rechazada'&&keyNum(f.numero)===keyNum(L.numero)))add('bad','La factura '+L.numero+' ya estaba cargada.');
  const estado=it.some(x=>x.e==='bad')?'bad':it.some(x=>x.e==='warn')?'warn':'ok';
  return{estado,items:it,leido:L};
 }
@@ -1228,7 +1241,14 @@ function formPago(fid){
  $('#pf').addEventListener('change',e=>formPago(e.target.value));
 }
 function formRechazo(id){
- openModal(`<h2>Rechazar factura</h2><form id="frm" class="form"><label class="full">Motivo (lo verá el proveedor)<textarea name="motivo" rows="3" required></textarea></label>${btns('Rechazar')}</form>`,fd2=>{const f=fac(id);f.estado='rechazada';f.motivo=fd2.get('motivo');toast('Factura rechazada')});
+ const f=fac(id),ped=S.pedidos.find(x=>x.id===f.pedido);
+ openModal(`<h2>Rechazar factura</h2><p class="sub">${esc(prov(f.prov).razon)} · ${esc(f.numero)} · ${M(f.monto)}${ped?'<br>Es la factura de un pedido: al rechazarla, el pedido vuelve a quedar pendiente y el profesor puede subirla de nuevo.':''}</p>
+ ${f.motivosAuto&&f.motivosAuto.length?`<div class="vcheck warn"><b>El control automático encontró:</b><ul>${f.motivosAuto.map(m=>`<li>${ICO.warn} ${esc(m)}</li>`).join('')}</ul></div>`:''}
+ <form id="frm" class="form"><label class="full">Motivo (lo va a ver el profesor o proveedor)<textarea name="motivo" rows="3" required>${esc((f.motivosAuto||[]).join('. '))}</textarea></label>${btns('Rechazar')}</form>`,fd2=>{
+  f.estado='rechazada';f.motivo=String(fd2.get('motivo')).trim();f.rechazadaEn=HOY;f.rechazadaPor=me().nombre;
+  if(ped&&ped.factura===f.id){ped.estado='pendiente';ped.factura='';ped.rechazos=[...(ped.rechazos||[]),{fecha:HOY,motivo:f.motivo,numero:f.numero}]}
+  toast(ped?'Factura rechazada: el pedido vuelve a quedar pendiente para que la suba de nuevo':'Factura rechazada');
+ });
 }
 function formUsuario(){
  openModal(`<h2>Nuevo usuario</h2><form id="frm" class="form"><label>Nombre y apellido<input name="nombre" required></label><label>Email<input name="email" type="email"></label><label>DNI o CUIT<input name="doc" inputmode="numeric" placeholder="Sin puntos ni guiones"></label><label>Usuario (opcional, en vez del DNI)<input name="usuario" placeholder="Ej.: daniela" autocomplete="off"></label><label>Rol<select name="rol" id="nrol"><option value="">Sin rol</option>${opts(Object.entries(ROLES).filter(([k])=>k!=='admin'||me().rol==='admin'))}</select></label><label>Ficha de profesor / proveedor (si corresponde)<select name="prov" id="nprov"><option value="">—</option>${opts(S.provs.map(p=>[p.id,p.razon]))}</select></label><p class="full sub" style="margin:0;font-size:13px">Para un proveedor, si dejás el CUIT vacío se usa el de su razón social.</p>${btns('Crear')}</form>`,fd2=>{
@@ -1400,7 +1420,7 @@ document.addEventListener('click',e=>{
    const ok=()=>toast('Link copiado'),fail=()=>{mostrarLink(p);toast('Copialo desde el recuadro')};
    try{navigator.clipboard.writeText(url).then(ok,fail)}catch(_){fail()}},
   cancelarPedido(){S.pedidos.find(x=>x.id===id).estado='cancelada';toast('Pedido cancelado; el link deja de funcionar');render()},
-  aprobar(){fac(id).estado='aprobada';toast('Factura aprobada');render()},
+  aprobar(){const f=fac(id);f.estado='aprobada';f.aprobadaPor=me().nombre;f.aprobadaEn=HOY;toast('Factura aprobada');render()},
   rechazar:()=>formRechazo(id),
   realizar(){const p=S.pagos.find(x=>x.id===id);p.estado='realizado';if(p.fecha>HOY)p.fecha=HOY;recalc(fac(p.factura));toast('Pago marcado como realizado');render()},
   anularPago(){const i=S.pagos.findIndex(x=>x.id===id);const f=fac(S.pagos[i].factura);S.pagos.splice(i,1);recalc(f);toast('Pago anulado');render()},
