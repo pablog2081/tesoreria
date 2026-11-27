@@ -285,6 +285,11 @@ const btns=(t='Guardar')=>`<div class="row full"><span class="sp"></span><button
 const SB_URL='https://adbefjqeyiivfojoyfzd.supabase.co',SB_KEY='sb_publishable_KGObgRP8jpH01yD2v4LinA_vHhDmIZn';
 const sb=window.supabase.createClient(SB_URL,SB_KEY);
 const DOMINIO='usuarios.tesoreria-gei.app';
+// Profesores: entran con el DNI (si tienen CUIT, son los 8 del medio). Clave inicial 1234.
+const dniDe=d=>{d=digits(d);return(d.length===11?d.slice(2,10):d).replace(/^0+/,'')};
+const CLAVE_INICIAL='1234';
+// Supabase pide claves de 6 o más: las más cortas (la inicial) se guardan con un prefijo fijo.
+const claveAuth=c=>c.length<6?'gei-'+c:c;
 const aliasDe=u=>String(u).trim().toLowerCase().replace(/[^a-z0-9._-]/g,'')+'@'+DOMINIO;
 const TABLAS={proveedores:'provs',pedidos:'pedidos',facturas:'facturas',pagos:'pagos',ingresos:'ingresos',movimientos:'movs',servicios:'servicios',importaciones:'log'};
 const CONFIG=['perms','tipos','deportes','cfg'];
@@ -379,23 +384,24 @@ function vLogin(nota){
  $('#main').innerHTML=`<div class="center"><div class="login">
  <div class="logo"><img src="escudo192.png" alt="Escudo del Club GEI"><div><b style="font-size:20px">Tesorería</b><div class="sub" style="margin:0;font-size:14px">Club Gimnasia y Esgrima de Ituzaingó</div></div></div>
  <form id="loginF" class="list" autocomplete="on">
-  <label>DNI, CUIT o usuario<input name="doc" id="ldoc" autocomplete="username" placeholder="DNI o CUIT sin puntos ni guiones" required></label>
+  <label>DNI o usuario<input name="doc" id="ldoc" autocomplete="username" placeholder="DNI sin puntos" inputmode="text" required></label>
   <label>Clave<input name="clave" id="lclave" type="password" autocomplete="current-password" required></label>
   <div class="err" id="lerr" role="alert"></div>
   <button class="btn pri" style="min-height:46px">Ingresar</button>
  </form>
- <p class="sub" style="margin:14px 0 0;font-size:14px">${nota?esc(nota)+' ':''}Profesores y proveedores: entran con su CUIT o DNI, sin puntos ni guiones. ¿Olvidaste tu clave? Pedila en el área de Proveedores del club.</p>
+ <p class="sub" style="margin:14px 0 0;font-size:14px">${nota?esc(nota)+' ':''}Profesores y proveedores: entran con su DNI, sin puntos. La primera vez la clave es 1234. ¿Olvidaste tu clave? Pedí que te la blanqueen en el área de Proveedores del club.</p>
  </div></div>`;
 }
 async function login(fdata){
  const raw=String(fdata.get('doc')).trim(),c=String(fdata.get('clave'));
  const err=t=>{$('#lerr').textContent=t};
- const id=/[a-z]/i.test(raw)?raw:digits(raw);if(!id)return err('Escribí tu DNI, CUIT o usuario.');
+ const ids=/[a-z]/i.test(raw)?[raw]:[...new Set([dniDe(raw),digits(raw)])].filter(Boolean);if(!ids.length)return err('Escribí tu DNI o usuario.');
  const b=$('#loginF button.pri');b.disabled=true;b.textContent='Ingresando…';
- const {data,error}=await sb.auth.signInWithPassword({email:aliasDe(id),password:c});
+ let data,error;for(const id of ids){({data,error}=await sb.auth.signInWithPassword({email:aliasDe(id),password:claveAuth(c)}));if(!error||!/invalid/i.test(error.message))break}
  if(error){b.disabled=false;b.textContent='Ingresar';return err(/invalid/i.test(error.message)?'Usuario o clave incorrectos.':/banned/i.test(error.message)?'Tu usuario está desactivado. Consultá con el club.':'No se pudo ingresar: '+error.message)}
  await iniciarSesion(data.user);
  if(me())toast('Hola, '+String(me().nombre||'').split(' ')[0]);
+ if(me()&&me().claveInicial)sugerirClave();
 }
 
 // ---------- página pública de subida ----------
@@ -605,7 +611,7 @@ function vMis(){
  const u=me(),list=S.facturas.filter(f=>f.prov===u.prov).sort((a,b)=>a.venc<b.venc?1:-1);
  const pend=list.filter(f=>['aprobada','parcial'].includes(f.estado)),peds=S.pedidos.filter(p=>p.prov===u.prov&&p.estado==='pendiente');
  $('#main').innerHTML=`<div class="row"><div><h1>Mis facturas</h1><p class="sub">${esc(prov(u.prov).razon)} · ${esc(prov(u.prov).docTipo||'CUIT')} ${esc(prov(u.prov).cuit)}${depsDe(prov(u.prov)).length?' · '+depsDe(prov(u.prov)).map(esc).join(', '):''}</p></div><span class="sp"></span><button class="btn pri" data-act="nuevaFactura">Cargar factura</button></div>
- ${!prov(u.prov).email?`<div class="item" style="margin-bottom:16px;background:var(--bluebg);border-color:var(--blue)"><div class="t"><b>Dejanos tu mail para avisarte cuando haya que facturar</b><small>Así no dependés de WhatsApp.</small></div><input id="miMail" type="email" placeholder="tu@mail.com" autocomplete="email" style="min-width:220px"><button class="btn sm pri" data-act="guardarMail">Guardar</button></div>`:''}
+ ${u.claveInicial?`<div class="item" style="margin-bottom:16px;background:var(--amberbg);border-color:var(--yellow)"><div class="t"><b>Todavía usás la clave inicial (1234)</b><small>Cambiala por una propia para que nadie más pueda entrar con tu DNI.</small></div><button class="btn sm pri" data-act="miClave">Cambiar clave</button></div>`:''}${!prov(u.prov).email?`<div class="item" style="margin-bottom:16px;background:var(--bluebg);border-color:var(--blue)"><div class="t"><b>Dejanos tu mail para avisarte cuando haya que facturar</b><small>Así no dependés de WhatsApp.</small></div><input id="miMail" type="email" placeholder="tu@mail.com" autocomplete="email" style="min-width:220px"><button class="btn sm pri" data-act="guardarMail">Guardar</button></div>`:''}
  ${peds.length?`<section style="margin-bottom:24px"><div class="list">${peds.map(p=>`<div class="item" style="background:var(--amberbg);border-color:var(--yellow)"><div class="t"><b>${(p.rechazos||[]).length?'Tenés que volver a enviar una factura':'Tenés una factura pendiente de enviar'}${p.montoEst?' por '+M(p.montoEst):''}</b>${p.deporte?`<small>${esc(p.deporte)}</small>`:''}${(p.rechazos||[]).length?`<small class="neg">La anterior (${esc(p.rechazos.at(-1).numero||'')}) fue rechazada: ${esc(p.rechazos.at(-1).motivo)}</small>`:''}</div><a class="btn sm pri" href="#subir-${esc(p.token)}">${(p.rechazos||[]).length?'Subir de nuevo':'Subir comprobante'}</a></div>`).join('')}</div></section>`:''}
  <div class="kpis"><div class="kpi key"><span>Pendiente de cobro</span><b>${M(pend.reduce((s,f)=>s+saldoF(f),0))}</b><span>${pend.length} facturas aprobadas</span></div><div class="kpi"><span>En revisión</span><b>${list.filter(f=>f.estado==='revision').length}</b><span>esperando aprobación</span></div><div class="kpi"><span>Cobrado</span><b>${M(list.reduce((s,f)=>s+pagado(f),0))}</b><span>total histórico</span></div></div>
  ${tablaFacturas(list,'prov')}`;
@@ -1285,7 +1291,7 @@ function formProv(id){
 }
 async function darAcceso(ids){
  const lista=[];
- for(const id of ids){const p=prov(id);if(S.users.some(u=>u.prov===id))continue;const doc=digits(p.cuit);if(doc.length<6||S.users.some(u=>digits(u.doc)===doc))continue;
+ for(const id of ids){const p=prov(id);if(S.users.some(u=>u.prov===id))continue;const doc=dniDe(p.cuit);if(doc.length<6||S.users.some(u=>u.rol==='proveedor'&&dniDe(u.doc)===doc))continue;
   lista.push({nombre:p.razon,doc,email:p.email||'',rol:'proveedor',prov_id:id})}
  return crearUsuarios(lista);
 }
@@ -1305,7 +1311,7 @@ async function crearUsuarios(lista){
 function mostrarClaves(cl,titulo){
  if(!cl.length){toast('No había fichas nuevas para dar acceso');return}
  S.ultClaves=cl;
- openModal(`<h2>${titulo||'Accesos creados'}</h2><p class="sub">Cada uno entra con su CUIT o DNI y esta clave inicial. Pasásela por un canal privado y pedile que la cambie al ingresar.</p><div class="scroll" style="max-height:50vh;overflow-y:auto"><table><thead><tr><th>Nombre</th><th>Ingresa con</th><th>Clave</th></tr></thead><tbody>${cl.map(c=>`<tr><td>${esc(c[0])}</td><td>${esc(c[1])}</td><td><b style="letter-spacing:.06em">${esc(c[2])}</b></td></tr>`).join('')}</tbody></table></div><div class="row" style="margin-top:14px"><button class="btn" data-act="copiarClaves">Copiar para Excel</button><span class="sp"></span><button class="btn pri" data-act="cerrar">Listo</button></div>`,null);
+ openModal(`<h2>${titulo||'Accesos creados'}</h2><p class="sub">Cada uno entra con su DNI (o usuario) y esta clave inicial. Los profesores usan 1234 y el sistema les sugiere cambiarla al entrar.</p><div class="scroll" style="max-height:50vh;overflow-y:auto"><table><thead><tr><th>Nombre</th><th>Ingresa con</th><th>Clave</th></tr></thead><tbody>${cl.map(c=>`<tr><td>${esc(c[0])}</td><td>${esc(c[1])}</td><td><b style="letter-spacing:.06em">${esc(c[2])}</b></td></tr>`).join('')}</tbody></table></div><div class="row" style="margin-top:14px"><button class="btn" data-act="copiarClaves">Copiar para Excel</button><span class="sp"></span><button class="btn pri" data-act="cerrar">Listo</button></div>`,null);
 }
 function vPadron(){
  const q=norm(S.fPad||''),dep=S.fPadDep||'';
@@ -1327,10 +1333,15 @@ function formImport(){
   toast(n+(n===1?' movimiento importado':' movimientos importados')+(bad?' · '+bad+(bad===1?' línea con error':' líneas con error'):''));
  });
 }
+function sugerirClave(){
+ openModal(`<h2>Te recomendamos cambiar tu clave</h2><p class="sub">Entraste con la clave inicial (1234), que es igual para todos. Elegí una propia para que nadie más pueda entrar con tu DNI.</p><div class="row"><button class="btn" data-act="cerrar">Más tarde</button><span class="sp"></span><button class="btn pri" data-act="miClave">Cambiar ahora</button></div>`,null);
+}
 function formMiClave(){
  openModal(`<h2>Cambiar clave</h2><form id="frm" class="form"><label class="full">Clave actual<input name="a" type="password" required autocomplete="current-password"></label><label>Nueva clave<input name="b" type="password" required minlength="6" autocomplete="new-password"></label><label>Repetir nueva clave<input name="c" type="password" required autocomplete="new-password"></label>${btns()}</form>`,fd2=>{const a=String(fd2.get('a')),b=String(fd2.get('b'));if(b!==fd2.get('c')){toast('Las claves nuevas no coinciden');return false}if(b.length<6){toast('La clave nueva tiene que tener al menos 6 caracteres');return false}
-  (async()=>{const u=me();const {error:e1}=await sb.auth.signInWithPassword({email:aliasDe(u.usuario||u.doc),password:a});if(e1){toast('La clave actual no es correcta');return}
-   const {error}=await sb.auth.updateUser({password:b});if(error){toast('No se pudo cambiar: '+error.message);return}closeModal();toast('Clave actualizada')})();return false});
+  (async()=>{const u=me();const {error:e1}=await sb.auth.signInWithPassword({email:aliasDe(u.usuario||u.doc),password:claveAuth(a)});if(e1){toast('La clave actual no es correcta');return}
+   if(b===CLAVE_INICIAL){toast('Elegí una clave distinta de la inicial');return}
+   const {error}=await sb.auth.updateUser({password:b});if(error){toast('No se pudo cambiar: '+error.message);return}
+   if(u.claveInicial){await sb.rpc('clave_cambiada');u.claveInicial=false}closeModal();toast('Clave actualizada');render()})();return false});
 }
 
 // ---------- eventos ----------
