@@ -33,6 +33,11 @@ begin
   elsif est > 0 and abs(tot - est) > greatest(1, est * 0.01) then ok := false; motivos := array_append(motivos, 'El importe no coincide con lo pedido'::text); end if;
   if coalesce(le->>'cae', '') !~ '^\d{14}$' then ok := false; motivos := array_append(motivos, 'Sin CAE'::text); end if;
   num := regexp_replace(coalesce(d->>'numero', ''), '\D', '', 'g');
+  if num = '' then ok := false; motivos := array_append(motivos, 'Sin número de factura'::text); end if;
+  if coalesce(le->>'fecha', '') !~ '^\d{4}-\d{2}-\d{2}$' then ok := false; motivos := array_append(motivos, 'Sin fecha de emisión'::text);
+  elsif le->>'fecha' > to_char(now() at time zone 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') then ok := false; motivos := array_append(motivos, 'Fecha de emisión futura'::text);
+  elsif coalesce(ped->>'creado', '') <> '' and le->>'fecha' < ped->>'creado' then ok := false; motivos := array_append(motivos, 'La fecha es anterior al pedido de factura'::text);
+  end if;
   if num <> '' and exists (select 1 from public.facturas f where f.prov_id = new.prov_id and f.id <> new.id
        and coalesce(f.data->>'estado', '') <> 'rechazada'
        and regexp_replace(coalesce(f.data->>'numero', ''), '\D', '', 'g') = num) then
